@@ -62,8 +62,10 @@ event and the JaamSim method to be executed by the event.</p>
 
 <p class=Main style='margin-left:.5in;text-indent:-.25in'><span
 style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-</span></span><b>State</b> – the present state of the event: 'Completed',
-'Terminated', or blank if the event has not been executed yet.</p>
+</span></span><b>State</b> – the present state of the event: 'Completed'
+if it was executed, 'Interrupted' if it was re-scheduled for immediate
+execution, 'Terminated' if it was cancelled, 'Evaluated' for the evaluation of a
+conditional event, or blank if the event has not been executed yet.</p>
 
 <p class=Main style='margin-left:.5in;text-indent:-.25in'><span
 style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
@@ -99,13 +101,33 @@ from the Event Viewer.</p>
 
 <p class=Main style='margin-left:.5in;text-indent:-.25in'><span
 style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-</span></span><b>'Hide Condition Events' button </b>– turns off the display of
-any conditional events that were executed.  Conditional events are tested and,
-if appropriate, executed before time is advanced to the next event time.  The
-processing time required to execute these events can be significant which makes
-it important to display them.  However, if there are a large number of these
-events, they can create unnecessary clutter in the display.  This button gives
-the user the ability to display or hide these results as required.</p>
+</span></span><b>'Filter' box </b>– shows only the events whose
+Description matches the text that is entered.  Several terms can be entered
+separated by spaces or commas, in which case an event is shown if it matches any
+one of them.  Matching is not case sensitive.  The 'Next Event' button also
+respects the filter: the events that do not match are executed without stopping,
+so that execution stops on the next matching event.</p>
+
+<p class=Main style='margin-left:.5in;text-indent:-.25in'><span
+style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+</span></span><b>'Fuzzy' button </b>– changes the way that a filter term is
+matched.  When it is turned off, a term must match the start of the Description,
+e.g. 'EntityGenerated' matches every entity created by an <span
+class=SimObjectChar>EntityGenerator</span>.  When it is turned on, a term matches
+any Description that contains its characters in order, but not necessarily
+consecutively, e.g. 'eg1.up' matches 'EntityGenerated1.updateGraphics'.</p>
+
+<p class=Main style='margin-left:.5in;text-indent:-.25in'><span
+style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+</span></span><b>'Show' check boxes </b>– display or hide the events with each
+State.  All the states are shown by default.  The 'Evaluated' check box is
+particularly useful: conditional events are tested before time is advanced to the
+next event time, and the processing time they require can be significant, which
+makes it important to display them.  However, if there are a large number of
+them, they can create unnecessary clutter in the display.  Note that these check
+boxes affect the display only.  Unlike the 'Filter' box, they do not change where
+the 'Next Event' button stops, because the state of an event is not known until
+after it has been executed.</p>
 
 <h3>'Conditional Events' tab</h3>
 

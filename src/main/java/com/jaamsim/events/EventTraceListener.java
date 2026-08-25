@@ -95,4 +95,17 @@ public void traceConditionalEval(ProcessTarget t);
  */
 public void traceConditionalEvalEnded(boolean wakeup, ProcessTarget t);
 
+/**
+ * Called before each event is executed while a single event step is in progress. Returning
+ * false causes the event to be executed normally and the step to continue, so that execution
+ * stops on the next event for which this method returns true.
+ * @param tick - time for the event in clock ticks
+ * @param priority - priority of the event being executed
+ * @param t - holds the method to be executed by the event
+ * @return true if the single event step should stop on this event
+ */
+public default boolean isStepTarget(long tick, int priority, ProcessTarget t) {
+	return true;
+}
+
 }

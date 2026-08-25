@@ -29,16 +29,23 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map.Entry;
 
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTable;
+import javax.swing.JTextField;
 import javax.swing.JToggleButton;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableModel;
 
 import com.jaamsim.basicsim.Entity;
@@ -84,8 +91,15 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 	private ProfileTable profList;
 	private JScrollPane profSp;
 	private EventManager evtMan;
-	private JToggleButton conditionalsButton;
 	private JToggleButton classButton;
+	private JTextField filterField;
+	private JToggleButton fuzzyButton;
+	private JCheckBox[] stateButtons;  // parallel to STATE_LIST
+
+	// Read by the event manager thread, written by the event dispatch thread
+	private volatile String[] filterTerms;  // null when no filter is applied
+	private volatile boolean fuzzyMatch;
+	private volatile int stepCount;
 
 	private int level;
 	private long nanoseconds;
@@ -93,10 +107,20 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 
 	private static final int SCROLL_POSITION = 5;
 
+	// Maximum number of events skipped by 'Next Event' before stopping regardless of the filter
+	private static final int MAX_STEP_EVENTS = 100000;
+
 	private static final String STATE_COMPLETED   = "Completed";    // event executed
 	private static final String STATE_INTERRUPTED = "Interrupted";  // event executed early
 	private static final String STATE_TERMINATED  = "Terminated";   // event killed
 	private static final String STATE_EVALUATED   = "Evaluated";    // condition evaluated
+	private static final String STATE_PENDING     = "";             // event not executed yet
+
+	// The event states that can be shown or hidden, and the labels for their check boxes
+	private static final String[] STATE_LIST = {
+			STATE_COMPLETED, STATE_INTERRUPTED, STATE_TERMINATED, STATE_EVALUATED, STATE_PENDING };
+	private static final String[] STATE_LABELS = {
+			"Completed", "Interrupted", "Terminated", "Evaluated", "Pending" };
 
 	private static final Color COLOR_COMPLETED   = new Color(144, 238, 144);  // light green
 	private static final Color COLOR_INTERRUPTED = new Color(224, 255, 255);  // light cyan
@@ -128,11 +152,14 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 		nextEventButton.addActionListener( new ActionListener() {
 			@Override
 			public void actionPerformed( ActionEvent e ) {
+				stepCount = 0;
 				evtMan.resumeSeconds(GUIFrame.getJaamSimModel().getSimulation().getPauseTime(), true, false);
 			}
 		});
 		nextEventButton.setToolTipText(GUIFrame.formatToolTip("Next Event",
-				"Executes a single event from the future event list."));
+				"Executes a single event from the future event list. If a filter has been entered, "
+				+ "the events that do not match the filter are executed without stopping, so that "
+				+ "execution stops on the next matching event."));
 
 		// Next Time Button
 		JButton nextTimeButton = new JButton( "Next Time" );
@@ -161,17 +188,67 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 		clearButton.setToolTipText(GUIFrame.formatToolTip("Clear Events",
 				"Removes the completed events from the viewer."));
 
-		// Hide Conditionals Button
-		conditionalsButton = new JToggleButton( "Hide Conditional Evaluation" );
-		conditionalsButton.addActionListener( new ActionListener() {
+		// State Check Boxes
+		ActionListener stateListener = new ActionListener() {
 			@Override
 			public void actionPerformed( ActionEvent e ) {
-				nextEventButton.requestFocusInWindow();
+				updateEvents();
+			}
+		};
+		stateButtons = new JCheckBox[STATE_LIST.length];
+		for (int i = 0; i < STATE_LIST.length; i++) {
+			stateButtons[i] = new JCheckBox( STATE_LABELS[i], true );
+			stateButtons[i].addActionListener( stateListener );
+		}
+		stateButtons[0].setToolTipText(GUIFrame.formatToolTip("Completed",
+				"Shows the events that have been executed."));
+		stateButtons[1].setToolTipText(GUIFrame.formatToolTip("Interrupted",
+				"Shows the events that were re-scheduled for immediate execution."));
+		stateButtons[2].setToolTipText(GUIFrame.formatToolTip("Terminated",
+				"Shows the events that were scheduled and then cancelled."));
+		stateButtons[3].setToolTipText(GUIFrame.formatToolTip("Evaluated",
+				"Shows the entries for the evaluation of conditional events. Conditional events "
+				+ "are tested before time is advanced to the next event time. The processing time "
+				+ "they require can be significant, but a large number of them can also clutter "
+				+ "the display."));
+		stateButtons[4].setToolTipText(GUIFrame.formatToolTip("Pending",
+				"Shows the future events that have not been executed yet."));
+
+		// Filter Field
+		filterField = new JTextField(15);
+		filterField.getDocument().addDocumentListener( new DocumentListener() {
+			@Override
+			public void insertUpdate(DocumentEvent e) {
+				setFilter(filterField.getText());
+			}
+			@Override
+			public void removeUpdate(DocumentEvent e) {
+				setFilter(filterField.getText());
+			}
+			@Override
+			public void changedUpdate(DocumentEvent e) {
+				setFilter(filterField.getText());
+			}
+		});
+		filterField.setToolTipText(GUIFrame.formatToolTip("Filter",
+				"Shows only the events whose description matches the text that is entered. "
+				+ "Several terms can be entered separated by spaces or commas, in which case an "
+				+ "event is shown if it matches any one of them. Matching is not case sensitive."));
+
+		// Fuzzy Match Button
+		fuzzyButton = new JToggleButton( "Fuzzy" );
+		fuzzyButton.addActionListener( new ActionListener() {
+			@Override
+			public void actionPerformed( ActionEvent e ) {
+				fuzzyMatch = fuzzyButton.isSelected();
 				updateEvents();
 			}
 		});
-		conditionalsButton.setToolTipText(GUIFrame.formatToolTip("Hide Conditional Evaluation",
-				"Hides the entries for the evaluation of conditional events."));
+		fuzzyButton.setToolTipText(GUIFrame.formatToolTip("Fuzzy",
+				"Matches a filter term against any description that contains its characters in "
+				+ "order, e.g. 'eg1.up' matches 'EntityGenerated1.updateGraphics'. When this option "
+				+ "is off, a term must match the start of the description, e.g. 'EntityGenerated' "
+				+ "matches every entity created by an EntityGenerator."));
 
 		// Tabs
 		jTabbedFrame = new JTabbedPane();
@@ -184,7 +261,32 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 		buttonPanel.add( nextEventButton );
 		buttonPanel.add( nextTimeButton );
 		buttonPanel.add( clearButton );
-		buttonPanel.add( conditionalsButton );
+
+		// Filter Bar
+		// Separate rows are required so that the controls are not clipped in a narrow window
+		JPanel filterPanel = new JPanel();
+		filterPanel.setLayout( new FlowLayout( FlowLayout.LEFT ) );
+		filterPanel.add( new JLabel( "Filter:" ) );
+		filterPanel.add( filterField );
+		filterPanel.add( fuzzyButton );
+
+		// State Bar
+		JPanel statePanel = new JPanel();
+		statePanel.setLayout( new FlowLayout( FlowLayout.LEFT ) );
+		statePanel.add( new JLabel( "Show:" ) );
+		for (JCheckBox button : stateButtons) {
+			statePanel.add( button );
+		}
+
+		// Top Bar
+		JPanel topPanel = new JPanel();
+		topPanel.setLayout( new BoxLayout( topPanel, BoxLayout.Y_AXIS ) );
+		buttonPanel.setAlignmentX( Component.LEFT_ALIGNMENT );
+		filterPanel.setAlignmentX( Component.LEFT_ALIGNMENT );
+		statePanel.setAlignmentX( Component.LEFT_ALIGNMENT );
+		topPanel.add( buttonPanel );
+		topPanel.add( filterPanel );
+		topPanel.add( statePanel );
 
 		// Event List
 		eventList = new EventTable(timeUnit);
@@ -195,12 +297,17 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 		// Event Pane
 		JPanel eventPanel = new JPanel();
 		eventPanel.setLayout( new BorderLayout() );
-		eventPanel.add(buttonPanel, BorderLayout.NORTH);
+		eventPanel.add(topPanel, BorderLayout.NORTH);
 		eventPanel.add(sp, BorderLayout.CENTER);
 		jTabbedFrame.addTab("Future Events", null, eventPanel, null);
 
 		// Conditionals List
-		condList = new JTable(new DefaultTableModel(0, 1));
+		condList = new JTable(new DefaultTableModel(0, 1)) {
+			@Override
+			public boolean isCellEditable(int row, int column) {
+				return false;
+			}
+		};
 		condList.getColumnModel().getColumn(0).setHeaderValue("Description");
 		condList.getTableHeader().setFont(FrameBox.boldFont);
 		condList.setDefaultRenderer(Object.class, colRenderer);
@@ -282,8 +389,56 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 		myInstance = null;
 	}
 
-	private boolean isHideConditionals() {
-		return conditionalsButton.isSelected();
+	/**
+	 * Returns whether the events with the specified state are to be displayed.
+	 * @param status - state of the event, or STATE_PENDING if it has not been executed yet
+	 */
+	private boolean isShowState(String status) {
+		for (int i = 0; i < STATE_LIST.length; i++) {
+			if (STATE_LIST[i].equals(status))
+				return stateButtons[i].isSelected();
+		}
+		return true;
+	}
+
+	/**
+	 * Sets the terms used to filter the events that are displayed.
+	 * @param str - filter terms separated by spaces or commas
+	 */
+	private void setFilter(String str) {
+		String text = str.trim();
+		filterTerms = text.isEmpty() ? null : text.toLowerCase(Locale.ROOT).split("[,\\s]+");
+		updateEvents();
+	}
+
+	/**
+	 * Returns whether an event is to be displayed, i.e. whether its description matches any one of
+	 * the filter terms. Returns true if no filter has been entered.
+	 * @param desc - description of the event
+	 */
+	private boolean isMatch(String desc) {
+		String[] terms = filterTerms;
+		if (terms == null)
+			return true;
+		String str = desc.toLowerCase(Locale.ROOT);
+		for (String term : terms) {
+			if (fuzzyMatch ? isSubsequence(term, str) : str.startsWith(term))
+				return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Returns whether the characters in 'sub' appear in 'str' in order, but not necessarily
+	 * consecutively.
+	 */
+	private static boolean isSubsequence(String sub, String str) {
+		int ind = 0;
+		for (int i = 0; i < str.length() && ind < sub.length(); i++) {
+			if (str.charAt(i) == sub.charAt(ind))
+				ind++;
+		}
+		return ind == sub.length();
 	}
 
 	@Override
@@ -344,6 +499,13 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 			getColumnModel().getColumn(1).setHeaderValue(header);
 		}
 
+		// The table is a read-only display. If a cell editor is allowed to start, filtering the
+		// rows out from under it makes it write back to a row that no longer exists.
+		@Override
+		public boolean isCellEditable(int row, int column) {
+			return false;
+		}
+
 		@Override
 		public void doLayout() {
 			FrameBox.fitTableToLastColumn(this);
@@ -384,6 +546,11 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 		public void updateHeader(String tu) {
 			String header = String.format("%s (/%s)", profHeaders[2], tu);
 			getColumnModel().getColumn(2).setHeaderValue(header);
+		}
+
+		@Override
+		public boolean isCellEditable(int row, int column) {
+			return false;
 		}
 
 		@Override
@@ -488,7 +655,9 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 		selection = -1;
 		for (int i = firstRetiredEvent; i != lastRetiredEvent; i = (i +1) % retiredEventRing.length) {
 			RetiredEventData evtData = retiredEventRing[i];
-			if (isHideConditionals() && evtData.status == STATE_EVALUATED)
+			if (!isShowState(evtData.status))
+				continue;
+			if (!isMatch(evtData.description))
 				continue;
 			data[0] = Long.toString(evtData.ticks);
 			data[1] = Double.toString(evtMan.ticksToSeconds(evtData.ticks)/factor);
@@ -502,8 +671,11 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 
 		// after traversing all the retired events save the first row for a pending event
 		int indNextEvt = rowCount;
-		for (int i = 0; i < pendingEvents.size(); i++) {
+		boolean showPending = isShowState(STATE_PENDING);
+		for (int i = 0; showPending && i < pendingEvents.size(); i++) {
 			EventData evtData = pendingEvents.get(i);
+			if (!isMatch(evtData.description))
+				continue;
 			if (evtData.equals(selectedEventData))
 				selection = rowCount;
 			data[0] = Long.toString(evtData.ticks);
@@ -752,6 +924,14 @@ public class EventViewer extends FrameBox implements EventTraceListener {
 		level--;
 		recordNanos();
 		setDirty(true);
+	}
+
+	@Override
+	public boolean isStepTarget(long tick, int priority, ProcessTarget t) {
+		// Stop after a large number of events in case the filter matches nothing
+		if (++stepCount >= MAX_STEP_EVENTS)
+			return true;
+		return isMatch(t.getDescription());
 	}
 
 }

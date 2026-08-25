@@ -285,15 +285,21 @@ public final class EventManager {
 					// Remove the event from the future events
 					Event nextEvent = nextNode.head;
 					ProcessTarget nextTarget = nextEvent.target;
+					// Save the event's time and priority as removeEvent can overwrite the node
+					long nextEvtTick = nextNode.schedTick;
+					int nextEvtPri = nextNode.priority;
 					if (trcListener != null) {
 						disableSchedule();
-						trcListener.traceEvent(nextNode.schedTick, nextNode.priority, nextTarget);
+						trcListener.traceEvent(nextEvtTick, nextEvtPri, nextTarget);
 						enableSchedule();
 					}
 
 					removeEvent(nextEvent);
 
-					if (oneEvent) {
+					// A trace listener can filter the events that a single step stops on. If the
+					// event is rejected, it is executed normally and the step continues.
+					if (oneEvent && (trcListener == null
+							|| trcListener.isStepTarget(nextEvtTick, nextEvtPri, nextTarget))) {
 						oneEvent = false;
 						executeEvents = false;
 					}
